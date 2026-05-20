@@ -1,162 +1,160 @@
 # SeekRare
 
-**罕见病候选变异诊断系统 — 三阶段 VCF-to-Ranking**
+**Rare Disease Candidate Variant Diagnosis System — Three-Stage VCF-to-Ranking**
 
 ```
 VCF (proband ± father + mother)
          │
   ┌──────┴─────────────────────────────────┐
-  │         Stage 1（必须）                 │
-  │  家系 trio: bcftools merge +           │
-  │    de_novo/recessive/xlinked 分类      │
-  │  单样本: VCF → GT → GTF → ClinVar      │
-  │  → simplify_clinvar_csv（精简列）      │
+  │         Stage 1 (Required)              │
+  │  Family trio: bcftools merge +        │
+  │    de_novo / recessive / xlinked split │
+  │  Singleton: VCF → GT → GTF → ClinVar │
+  │  → simplify_clinvar_csv (column cleanup)│
   └──────┬─────────────────────────────────┘
          │  3_clinvar_annotated.csv
   ┌──────┴─────────────────────────────────┐
-  │         Stage 2（可选，多步）            │
+  │         Stage 2 (Optional, multi-step)  │
   │  - stage2_eqtl_annotation: GTEx eQTL   │
-  │  - stage2_splicevardb_annotation        │
+  │  - stage2_splicevardb_annotation       │
   │  - stage2_omim_hpo_annotation          │
   └──────┬─────────────────────────────────┘
-         │  6_omim_hpo_annotated.csv（示例）
+         │  6_omim_hpo_annotated.csv (example)
   ┌──────┴─────────────────────────────────┐
-  │         Stage 3（必须）                 │
-  │  LLM 动态评分 → 排序 Top-K              │
+  │         Stage 3 (Required)               │
+  │  LLM Dynamic Scoring → Top-K Ranking   │
   └──────┬─────────────────────────────────┘
          │  stage3_ranked.csv
   ┌──────┴─────────────────────────────────┐
-  │         Stage 4（可选）                 │
-  │  Genos 模型分析 / AlphaFold3 预测        │
+  │         Stage 4 (Optional)              │
+  │  Genos Model Analysis / AlphaFold3     │
   └─────────────────────────────────────────┘
 ```
 
 ---
 
-## 目录
+## Table of Contents
 
-- [安装](#安装)
-- [架构概览](#架构概览)
-- [Stage 1 — VCF 预处理 & 基本注释](#stage-1--vcf-预处理--基本注释)
-- [Stage 2 — 高级注释（可选，多步）](#stage-2--高级注释可选多步)
-- [Stage 3 — LLM 动态评分排序](#stage-3--llm-动态评分排序)
-- [Stage 4 — Genos / AlphaFold3（可选）](#stage-4--genos--alphafold3可选)
-- [完整 Pipeline 用法](#完整-pipeline-用法)
-- [输出文件说明](#输出文件说明)
+- [Installation](#installation)
+- [Architecture Overview](#architecture-overview)
+- [Stage 1 — VCF Preprocessing & Basic Annotation](#stage-1--vcf-preprocessing--basic-annotation)
+- [Stage 2 — Advanced Annotation (Optional, Multi-Step)](#stage-2--advanced-annotation-optional-multi-step)
+- [Stage 3 — LLM Dynamic Scoring & Ranking](#stage-3--llm-dynamic-scoring--ranking)
+- [Stage 4 — Genos / AlphaFold3 (Optional)](#stage-4--genos--alphafold3-optional)
+- [Full Pipeline Usage](#full-pipeline-usage)
+- [Output File Reference](#output-file-reference)
 
 ---
 
-## 安装
+## Installation
 
 ```bash
 pip install seekrare
 
-# 可选：AlphaFold3 支持
+# Optional: AlphaFold3 support
 pip install seekrare[alphafold]
 
-# 可选：Genos 模型支持
+# Optional: Genos model support
 pip install seekrare[genomodel]
 
-# 源码开发模式
+# Development from source
 git clone https://github.com/wangz1lu/SeekRare.git
 cd SeekRare
 pip install -e .
 ```
 
-**Stage 1 运行所需的参考文件（用户自行准备）：**
+**Reference files required for Stage 1 (user-provided):**
 
-| 文件 | 说明 |
-|------|------|
-| `ref_fasta` | 参考基因组 FASTA（GRCh38） |
-| `gtf_file` | 基因注释 GTF 文件 |
-| `clinvar_vcf` | ClinVar VCF.gz（ClinVar 2024+） |
-| `dbsnp_vcf` | dbSNP VCF.gz（可选，common 过滤用） |
-
----
-
-## 架构概览
-
-### 核心原则
-
-- **Stage 1 必须**，负责 VCF 标准化 + 基本注释
-- **Stage 2 可选**，在 Stage 1 基础上追加高级注释（eQTL / SpliceVARDB / OMIM-HPO）
-- **Stage 3 必须**，LLM 动态打分 + 排序
-- **Stage 4 可选**，Genos 模型 / AlphaFold3 结构验证
-
-### 模式检测（自动）
-
-| 参数配置 | 模式 |
-|----------|------|
-| 只有 `vcf_proband` | 单样本模式 |
-| `vcf_proband` + `vcf_father` + `vcf_mother` | 家系 trio 模式 |
+| File | Description |
+|------|-------------|
+| `ref_fasta` | Reference genome FASTA (GRCh38) |
+| `gtf_file` | Gene annotation GTF file |
+| `clinvar_vcf` | ClinVar VCF.gz (ClinVar 2024+) |
+| `dbsnp_vcf` | dbSNP VCF.gz (optional; used for common variant filtering) |
 
 ---
 
-## Stage 1 — VCF 预处理 & 基本注释
+## Architecture Overview
 
-### 家系模式流程
+### Core Design Principles
 
-```
-三口 VCF → bcftools norm（左规范化 + 拆分 multi-allelic）
-       ↓
-  bcftools merge（三口合并）
-       ↓
-  bcftools filter（QUAL>30, DP>10, GQ>20）
-       ↓
-  bcftools norm --check-ref w（严格规范化）
-       ↓
-  去除任意样本基因型缺失的位点
-       ↓
-  dbSNP common 过滤（AF>0.01 的位点移除）← 若提供了 dbsnp_vcf
-       ↓
-  ┌──────────────────────────────────┐
-  │ de_novo:     父母均 0/0，子女 alt  │
-  │ recessive:   父母均 het，子女 hom  │
-  │ xlinked:     父亲 het，母亲 0/0    │
-  └──────────────────────────────────┘
-       ↓
-  各模式分别：GT CSV → GTF 注释 → ClinVar 注释
-       ↓
-  simplify_clinvar_csv（精简列）
-       ↓
-  合并所有模式 → 3_clinvar_annotated.csv
-```
+- **Stage 1 is required** — VCF normalization + basic annotation
+- **Stage 2 is optional** — advanced annotation on top of Stage 1 (eQTL / SpliceVARDB / OMIM-HPO)
+- **Stage 3 is required** — LLM dynamic scoring + ranking
+- **Stage 4 is optional** — Genos model / AlphaFold3 structural validation
 
-### 单样本模式流程
+### Mode Detection (Automatic)
+
+| Parameters | Mode |
+|-----------|------|
+| `vcf_proband` only | Singleton mode |
+| `vcf_proband` + `vcf_father` + `vcf_mother` | Family trio mode |
+
+---
+
+## Stage 1 — VCF Preprocessing & Basic Annotation
+
+### Family Trio Mode Flow
 
 ```
-VCF → bcftools norm（左规范化）
-       ↓
-  dbSNP common 过滤（若提供 dbsnp_vcf）
-       ↓
-  VCF → GT CSV（提取 GT 信息）
-       ↓
-  GTF 注释（基因名、功能区）
-       ↓
-  ClinVar 注释（致病性、疾病、星级）
-       ↓
-  simplify_clinvar_csv（精简列）
-       ↓
-  3_clinvar_annotated.csv
+Three VCFs → bcftools norm -m -both (split multi-allelic + left-normalize per sample)
+                 ↓
+           bcftools merge (merge trio)
+                 ↓
+           bcftools filter (QUAL>30, DP>10, GQ>20)
+                 ↓
+           bcftools norm --check-ref w (strict normalize)
+                 ↓
+           Drop any sample with missing GT
+                 ↓
+           dbSNP common filter (AF>0.01 removed) ← if dbsnp_vcf provided
+                 ↓
+           ┌──────────────────────────────────┐
+           │ de_novo:     parents 0/0, child alt │
+           │ recessive:   parents het, child hom│
+           │ xlinked:     father het, mother 0/0│
+           └──────────────────────────────────┘
+                 ↓
+           Per mode: GT CSV → GTF annotation → ClinVar annotation
+                 ↓
+           simplify_clinvar_csv (column cleanup)
+                 ↓
+           Concatenate all modes → 3_clinvar_annotated.csv
 ```
 
-### Stage 1 精简列规则
+### Singleton Mode Flow
 
-`simplify_clinvar_csv` 执行以下 9 步：
+```
+VCF → bcftools norm (left-normalize)
+       ↓
+ dbSNP common filter (if dbsnp_vcf provided)
+       ↓
+ VCF → GT CSV (extract GT fields per sample)
+       ↓
+ GTF annotation (gene name, functional region)
+       ↓
+ ClinVar annotation (pathogenicity, disease, review status)
+       ↓
+ simplify_clinvar_csv (column cleanup)
+       ↓
+ 3_clinvar_annotated.csv
+```
 
-| 步骤 | 操作 | 说明 |
-|------|------|------|
-| 1 | 删除 `ORIGIN` 列 | 不需要 |
-| 2 | `CLNREVSTAT` → `clinvarstar` | 0~4 星映射 |
-| 3 | 删除 `CLNHGVS` 列 | 不需要 |
-| 4 | `CLNDN` → `diseasename` | 疾病名称 |
-| 5 | `CLNSIG` → `significance` | 过滤 benign/likely_benign |
-| 6 | 删除 `CLNVC` 列 | 不需要 |
-| 7 | `MC` 列保留 `|` 右侧 | 如 `SO:0001583` |
-| 8 | `CLNDISDB` → `HPO` / `OMIM` / `Orphanet` | 拆分 ontology 标签 |
-| 9 | 删除 `CLNDISDB` 和 `CLNREVSTAT` 列 | 已拆分，原始列移除 |
+### simplify_clinvar_csv — 9-Step Column Cleanup
 
-### Stage 1 输出列
+| Step | Operation | Description |
+|------|-----------|-------------|
+| 1 | Drop `ORIGIN` column | Not needed |
+| 2 | `CLNREVSTAT` → `clinvarstar` | Star rating 0–4 |
+| 3 | Drop `CLNHGVS` column | Not needed |
+| 4 | `CLNDN` → `diseasename` | Disease name |
+| 5 | `CLNSIG` → `significance` | Filters benign/likely_benign |
+| 6 | Drop `CLNVC` column | Not needed |
+| 7 | `MC`: keep right side of `\|` | e.g. `SO:0001583` |
+| 8 | `CLNDISDB` → `HPO` / `OMIM` / `Orphanet` | Split ontology tags |
+| 9 | Drop `CLNDISDB` and `CLNREVSTAT` | Already split; originals removed |
+
+### Stage 1 Output Columns
 
 ```
 CPRA, CHROM, POS, REF, ALT, in_gene, gene_name, feature_type,
@@ -164,28 +162,28 @@ inheritance_mode, clinvarstar, significance, diseasename,
 HPO, OMIM, Orphanet, MC, rank
 ```
 
-### Stage 1 调用方式
+### Stage 1 Usage
 
-**方式 1：通过 SeekRarePipeline（自动检测家系/单样本）**
+**Option 1: via SeekRarePipeline (auto-detects singleton/family)**
 
 ```python
 from seekrare import SeekRarePipeline
 
 pipeline = SeekRarePipeline(
     vcf_proband="child.vcf.gz",
-    vcf_father="father.vcf.gz",     # 三者都提供 → 家系模式
+    vcf_father="father.vcf.gz",   # all three → family mode
     vcf_mother="mother.vcf.gz",
     ref_fasta="/path/to/hg38.fa",
     gtf_file="/path/to/genomic.gtf",
     clinvar_vcf="/path/to/clinvar.vcf.gz",
-    dbsnp_vcf="/path/to/dbsnp.vcf.gz",   # 可选
+    dbsnp_vcf="/path/to/dbsnp.vcf.gz",   # optional
     work_dir="seekrare_output",
 )
 pipeline.stage1_preprocess()
-# 输出: seekrare_output/3_clinvar_annotated.csv
+# Output: seekrare_output/3_clinvar_annotated.csv
 ```
 
-**方式 2：直接调用 `run_family_preprocess`（独立函数）**
+**Option 2: standalone function `run_family_preprocess`**
 
 ```python
 from seekrare.preprocess import run_family_preprocess
@@ -203,48 +201,48 @@ result = run_family_preprocess(
 # result = {"modes": {...}, "combined": DataFrame, "output_csv": str}
 ```
 
-**方式 3：直接调用 Stage 1 各步骤函数（独立使用）**
+**Option 3: individual step functions (each usable standalone)**
 
 ```python
 from seekrare.preprocess import (
-    stage1_vcf_to_gt_csv,      # VCF → GT CSV
-    stage1_annotate_by_gtf,     # GT CSV → GTF 注释
-    stage1_merge_filter_clinvar, # ClinVar 注释
-    stage1_dbsnp_filter,        # dbSNP common 过滤
-    simplify_clinvar_csv,      # 精简 CSV
+    stage1_vcf_to_gt_csv,       # VCF → GT CSV
+    stage1_annotate_by_gtf,     # GT CSV → GTF annotation
+    stage1_merge_filter_clinvar, # ClinVar annotation
+    stage1_dbsnp_filter,        # dbSNP common filtering
+    simplify_clinvar_csv,       # Column cleanup
 )
 ```
 
 ---
 
-## Stage 2 — 高级注释（可选，多步）
+## Stage 2 — Advanced Annotation (Optional, Multi-Step)
 
-Stage 2 由多步可选模块组成，顺序执行（均为独立函数，可单独使用）：
+Stage 2 consists of multiple optional steps. Each is a standalone function — use only what you need:
 
 ```
-Stage 1 输出 (3_clinvar_annotated.csv)
+Stage 1 output (3_clinvar_annotated.csv)
        │
   ┌────┴────────────────────────────┐
-  │  step 1: stage2_eqtl_annotation │
-  │  GTEx eQTL 组织注释              │
+  │  step 1: stage2_eqtl_annotation  │
+  │  GTEx eQTL tissue annotation    │
   └────┬────────────────────────────┘
-       │ (若有 tissue_dir)
+       │ (if tissue_dir provided)
   ┌────┴────────────────────────────┐
-  │  step 2: stage2_splicevardb_... │
-  │  SpliceVARDB 剪接注释           │
+  │  step 2: stage2_splicevardb_..│
+  │  SpliceVARDB splice annotation │
   └────┬────────────────────────────┘
-       │ (若提供 SpliceVARDB TSV)
+       │ (if splicevardb_tsv provided)
   ┌────┴────────────────────────────┐
-  │  step 3: stage2_omim_hpo_...   │
-  │  OMIM + HPO 二次注释           │
+  │  step 3: stage2_omim_hpo_...  │
+  │  OMIM + HPO secondary annot.  │
   └────┴────────────────────────────┘
          ↓
-  6_omim_hpo_annotated.csv（示例）
+  6_omim_hpo_annotated.csv (example)
 ```
 
-### Step 1: GTEx eQTL 注释（stage2_eqtl_annotation）
+### Step 1: GTEx eQTL Annotation (`stage2_eqtl_annotation`)
 
-**功能**：根据患者症状，LLM 选择相关组织，从 GTEx parquets 中匹配 eQTL 数据。
+**Purpose**: LLM selects relevant tissues from GTEx based on symptoms; eQTL data merged from parquets.
 
 ```python
 from seekrare import stage2_eqtl_annotation
@@ -252,7 +250,7 @@ from seekrare import stage2_eqtl_annotation
 stage2_eqtl_annotation(
     stage1_csv="seekrare_output/3_clinvar_annotated.csv",
     tissue_dir="/path/to/GTEx_v11_eQTL_parquets",
-    symptoms="地中海贫血",
+    symptoms="thalassemia",
     output_csv="seekrare_output/4_eqtl_annotated.csv",
     llm_model="deepseek-v4-flash",
     api_key="sk-xxxxxxxx",
@@ -260,13 +258,13 @@ stage2_eqtl_annotation(
 )
 ```
 
-**新增列**：`eqtl_gene`, `eqtl_slope`, `eqtl_pval`, `eqtl_tissue`, `n_eqtl_tissues`
+**New columns**: `eqtl_gene`, `eqtl_slope`, `eqtl_pval`, `eqtl_tissue`, `n_eqtl_tissues`
 
 ---
 
-### Step 2: SpliceVARDB 注释（stage2_splicevardb_annotation）
+### Step 2: SpliceVARDB Annotation (`stage2_splicevardb_annotation`)
 
-**功能**：用 SpliceVARDB TSV 的 hg38 列匹配变异，注释 classification。
+**Purpose**: Match variants by `hg38` column (format `chr-pos-ref-alt`) to SpliceVARDB, annotate `classification`.
 
 ```python
 from seekrare import stage2_splicevardb_annotation
@@ -278,16 +276,16 @@ stage2_splicevardb_annotation(
 )
 ```
 
-**新增列**：`splicevardb`（值如 `Splice-altering` / `Low-frequency` 等）
+**New column**: `splicevardb` (values: `Splice-altering` / `Low-frequency` / `Normal` / `Conflicting`)
 
 ---
 
-### Step 3: OMIM + HPO 二次注释（stage2_omim_hpo_annotation）
+### Step 3: OMIM + HPO Secondary Annotation (`stage2_omim_hpo_annotation`)
 
-**功能**：
-- 用 `genemap2.txt` 根据 gene_name 补充 OMIM 号（已有值不覆盖）
-- 用 `phenotype.hpoa` 根据 OMIM 追加 HPO 标签（不覆盖已有）
-- 用 `phenotype.hpoa` 的 disease_name 补充 diseasename（已有值不覆盖）
+**Purpose**:
+- `OMIM`: gene_name → MIM numbers from `genemap2.txt` (existing values preserved)
+- `HPO`: append HPO tags from `phenotype.hpoa` by OMIM (existing values preserved)
+- `diseasename`: supplement from `phenotype.hpoa` disease_name (existing values preserved)
 
 ```python
 from seekrare import stage2_omim_hpo_annotation
@@ -301,70 +299,81 @@ stage2_omim_hpo_annotation(
 )
 ```
 
-**更新列**：`OMIM`（补充空值）、`HPO`（追加新标签）、`diseasename`（补充空值）
+**Modified columns**: `OMIM` (fills blanks), `HPO` (appends new tags), `diseasename` (fills blanks)
 
 ---
 
-### 通过 Pipeline 统一调用 Stage 2
+### Via SeekRarePipeline
 
 ```python
 pipeline = SeekRarePipeline(
     vcf_proband="child.vcf.gz",
     work_dir="seekrare_output",
-    gtex_tissue_dir="/path/to/GTEx_v11_eQTL_parquets",    # eQTL 必填
-    splicevardb_tsv="/path/to/splicevardb.download.tsv", # SpliceVARDB 必填
-    genemap2_path="/path/to/genemap2.txt",                # OMIM-HPO 必填
+    gtex_tissue_dir="/path/to/GTEx_v11_eQTL_parquets",
+    splicevardb_tsv="/path/to/splicevardb.download.tsv",
+    genemap2_path="/path/to/genemap2.txt",
     mimtitles_path="/path/to/mimTitles.txt",
     phenotype_hpoa_path="/path/to/phenotype.hpoa",
 )
 pipeline.stage1_preprocess()
 
-# 逐个调用（更清晰）
-pipeline.stage2_eqtl_annotation(symptoms="地中海贫血")
+pipeline.stage2_eqtl_annotation(symptoms="thalassemia")
 pipeline.stage2_splicevardb_annotation()
 pipeline.stage2_omim_hpo_annotation()
 ```
 
 ---
 
-## Stage 3 — LLM 动态评分排序
+## Stage 3 — LLM Dynamic Scoring & Ranking
 
-### 评分体系
+### Scoring System
 
-**静态列（内置映射表）**：
+**Static columns (built-in maps, no LLM needed):**
 
-| 列 | 映射规则 |
-|----|---------|
+| Column | Mapping Rule |
+|--------|-------------|
 | `feature_type` | CDS=1.0, exon=0.9, gene=0.7, start_codon=0.8, stop_codon=0.8, transcript=0.5 |
-| `significance` | `Benign/Likely_benign` 取最坏（→ -1.0），`Pathogenic` → 1.0，`/` 分隔按最坏端；空 → -0.5 |
-| `clinvarstar` | 0~5 直接映射 |
-| `eqtl_tissue` | 有内容=0.5，空=0 |
+| `significance` | `Benign/Likely_benign` → worst case (min) = -1.0; `Pathogenic` → 1.0; `/`-split takes worst end; empty → -0.5 |
+| `clinvarstar` | 0–5 directly mapped |
+| `eqtl_tissue` | has content=0.5, empty=0 |
 | `splicevardb` | `Splice-altering`=1.0, `Low-frequency`=0.6, `Conflicting`=0.5, `Normal`=0.2 |
 
-**动态列（LLM 根据症状给每个取值打分）**：
+**Dynamic columns (LLM scores each unique value based on symptoms):**
 
-| 列 | 说明 |
-|----|------|
-| `gene_name` | LLM 根据症状决定每个基因的相关性分数 |
-| `diseasename` | LLM 根据症状决定每个疾病名的相关性分数 |
-| `HPO` | HP:xxxx 标签与症状的语义相关性 |
-| `OMIM` | OMIM:xxxxx 与症状的相关性 |
-| `Orphanet` | Orphanet:xxxxx 与症状的相关性 |
-| `inheritance_mode` | LLM 根据疾病特征决定 de_novo/recessive/xlinked 谁更高分 |
-| `MC` | SO:xxxx 标签的功能影响打分 |
+| Column | Description |
+|--------|-------------|
+| `gene_name` | LLM scores each gene by relevance to symptoms |
+| `diseasename` | LLM scores each disease name by relevance to symptoms |
+| `HPO` | HP:xxxx tags scored by semantic relevance to symptoms |
+| `OMIM` | OMIM:xxxxx scored by relevance to symptoms |
+| `Orphanet` | Orphanet:xxxxx scored by relevance to symptoms |
+| `inheritance_mode` | LLM decides which of de_novo / recessive / xlinked fits best given disease characteristics |
+| `MC` | SO:xxxx tags scored by functional impact |
 
-**一致性奖励**：`gene_name` 和 `diseasename` 同时高分（>0.6）时，额外 +0.1 奖励。
+**Consistency bonus**: if both `gene_name`>0.6 AND `diseasename`>0.6 → extra +0.1. Rewards variants where the gene and disease name both strongly match the suspected diagnosis.
 
-### 调用方式
+**Default weight distribution** (LLM may adjust based on symptoms):
 
-**方式 1：独立函数**
+```json
+{
+  "gene_name": 0.15, "HPO": 0.15, "OMIM": 0.15,
+  "Orphanet": 0.08, "diseasename": 0.12,
+  "inheritance_mode": 0.10, "MC": 0.05,
+  "feature_type": 0.10, "significance": 0.10,
+  "clinvarstar": 0.025, "eqtl_tissue": 0.025, "splicevardb": 0.025
+}
+```
+
+### Usage
+
+**Option 1: standalone function**
 
 ```python
 from seekrare import stage3_score_and_rank
 
 top = stage3_score_and_rank(
     csv_path="seekrare_output/6_omim_hpo_annotated.csv",
-    symptoms="地中海贫血",
+    symptoms="thalassemia",
     top_k=50,
     output_csv="seekrare_output/stage3_ranked.csv",
     llm_model="deepseek-v4-flash",
@@ -374,20 +383,20 @@ top = stage3_score_and_rank(
 print(top[["CPRA", "gene_name", "seekrare_score", "rank"]].head(10))
 ```
 
-**方式 2：通过 Pipeline**
+**Option 2: via SeekRarePipeline**
 
 ```python
-pipeline.stage3_score_and_rank(symptoms="地中海贫血")
+pipeline.stage3_score_and_rank(symptoms="thalassemia")
 ```
 
-**方式 3：直接使用 Stage3Scorer**
+**Option 3: use Stage3Scorer directly**
 
 ```python
 from seekrare.scoring import Stage3Scorer
 
 scorer = Stage3Scorer(
     csv_path="seekrare_output/6_omim_hpo_annotated.csv",
-    symptoms="地中海贫血",
+    symptoms="thalassemia",
     top_k=50,
     llm_model="deepseek-v4-flash",
     api_key="sk-xxxxxxxx",
@@ -396,25 +405,25 @@ df = scorer.run()
 scorer.save(df, "seekrare_output/stage3_ranked.csv")
 ```
 
-### Stage 3 输出列
+### Stage 3 Output Columns
 
 ```
-原有所有列 + seekrare_score（加权总分）+ rank（排名）
+All original columns + seekrare_score (weighted total) + rank (1-based)
 ```
 
 ---
 
-## Stage 4 — Genos / AlphaFold3（可选）
+## Stage 4 — Genos / AlphaFold3 (Optional)
 
-### Stage 4A: Genos 模型分析
+### Stage 4A: Genos Model Analysis
 
-**功能**：对 Stage 3 排序结果 top-K 位点做 Genos 模型预测。
+**Purpose**: Run Genos model prediction on Stage 3 ranked top-K sites.
 
 ```python
 from seekrare import stage4_genos_analysis
 
 stage4_genos_analysis(
-    sites="top:10",                        # 取 top 10
+    sites="top:10",    # take top 10 from stage3_ranked.csv
     stage3_csv="seekrare_output/stage3_ranked.csv",
     genome_fa="/path/to/hg38.fa",
     model_path="/path/to/Genos-1.2B",
@@ -422,11 +431,11 @@ stage4_genos_analysis(
 )
 ```
 
-**依赖**：Genos 模型权重目录（需提前部署）。
+**Note**: Genos model weights must be pre-deployed at `model_path`.
 
 ---
 
-### Stage 4B: AlphaFold3 结构预测
+### Stage 4B: AlphaFold3 Structure Prediction
 
 ```python
 from seekrare import stage4_alphafold_prediction
@@ -442,12 +451,12 @@ stage4_alphafold_prediction(
 
 ---
 
-## 完整 Pipeline 用法
+## Full Pipeline Usage
 
 ```python
 from seekrare import SeekRarePipeline
 
-# ── 配置 ──────────────────────────────────────────────────
+# ── Config ─────────────────────────────────────────────
 pipeline = SeekRarePipeline(
     # Stage 1
     vcf_proband="/path/to/proband.vcf.gz",
@@ -458,7 +467,7 @@ pipeline = SeekRarePipeline(
     clinvar_vcf="/path/to/clinvar.vcf.gz",
     dbsnp_vcf="/path/to/dbsnp.vcf.gz",
     work_dir="seekrare_output",
-    # Stage 2（全部可选）
+    # Stage 2 (all optional)
     gtex_tissue_dir="/path/to/GTEx_v11_eQTL_parquets",
     splicevardb_tsv="/path/to/splicevardb.download.tsv",
     genemap2_path="/path/to/genemap2.txt",
@@ -470,19 +479,19 @@ pipeline = SeekRarePipeline(
     base_url="https://api.deepseek.com",
 )
 
-# ── Stage 1 ──────────────────────────────────────────────
+# ── Stage 1 ─────────────────────────────────────────────
 pipeline.stage1_preprocess()
 
-# ── Stage 2（多步可选）────────────────────────────────────
-pipeline.stage2_eqtl_annotation(symptoms="地中海贫血")
+# ── Stage 2 (multi-step optional) ───────────────────────
+pipeline.stage2_eqtl_annotation(symptoms="thalassemia")
 pipeline.stage2_splicevardb_annotation()
 pipeline.stage2_omim_hpo_annotation()
 
-# ── Stage 3 ──────────────────────────────────────────────
-result = pipeline.stage3_score_and_rank(symptoms="地中海贫血")
+# ── Stage 3 ─────────────────────────────────────────────
+result = pipeline.stage3_score_and_rank(symptoms="thalassemia")
 print(result[["CPRA", "gene_name", "seekrare_score", "rank"]].head(20))
 
-# ── Stage 4（可选）────────────────────────────────────────
+# ── Stage 4 (optional) ───────────────────────────────────
 pipeline.stage4_genos_analysis(
     sites="top:10",
     genome_fa="/path/to/hg38.fa",
@@ -493,28 +502,28 @@ pipeline.stage4_genos_analysis(
 
 ---
 
-## 输出文件说明
+## Output File Reference
 
-| 文件 | 对应 Stage | 说明 |
-|------|-----------|------|
-| `3_clinvar_annotated.csv` | Stage 1 结束 | 家系/单样本合并结果，含 inheritance_mode |
-| `4_eqtl_annotated.csv` | Stage 2 Step 1 | GTEx eQTL 注释后 |
-| `5_splicevardb_annotated.csv` | Stage 2 Step 2 | SpliceVARDB 注释后 |
-| `6_omim_hpo_annotated.csv` | Stage 2 Step 3 | OMIM + HPO 二次注释后 |
-| `stage3_ranked.csv` | Stage 3 | 排序完成，含 `seekrare_score` 和 `rank` |
-| `genos_result/` | Stage 4A | Genos 模型预测结果目录 |
-| `alphafold_results/` | Stage 4B | AlphaFold3 结构输出目录 |
+| File | Stage | Description |
+|------|-------|-------------|
+| `3_clinvar_annotated.csv` | End of Stage 1 | Family/singleton merged result with `inheritance_mode` |
+| `4_eqtl_annotated.csv` | End of Stage 2 Step 1 | After GTEx eQTL annotation |
+| `5_splicevardb_annotated.csv` | End of Stage 2 Step 2 | After SpliceVARDB annotation |
+| `6_omim_hpo_annotated.csv` | End of Stage 2 Step 3 | After OMIM + HPO secondary annotation |
+| `stage3_ranked.csv` | End of Stage 3 | Sorted results with `seekrare_score` and `rank` |
+| `genos_result/` | Stage 4A | Genos model prediction output directory |
+| `alphafold_results/` | Stage 4B | AlphaFold3 structure prediction output directory |
 
 ---
 
-## 依赖
+## Dependencies
 
-**核心依赖**（`pip install seekrare` 自动安装）：
+**Core** (`pip install seekrare`):
 - pandas, numpy, pyarrow, pyyaml
 - openai, anthropic
 - tqdm, loguru, requests
 
-**可选依赖**：
+**Optional groups**:
 - `[alphafold]` — alphafold3
 - `[genomodel]` — torch, transformers, pygromaix
 - `[dev]` — pytest, black, ruff
