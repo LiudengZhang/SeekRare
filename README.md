@@ -2,35 +2,6 @@
 
 **Rare Disease Candidate Variant Diagnosis System — Three-Stage VCF-to-Ranking**
 
-```
-VCF (proband ± father + mother)
-         │
-  ┌──────┴─────────────────────────────────┐
-  │         Stage 1 (Required)              │
-  │  Family trio: bcftools merge +        │
-  │    de_novo / recessive / xlinked split │
-  │  Singleton: VCF → GT → GTF → ClinVar │
-  │  → simplify_clinvar_csv (column cleanup)│
-  └──────┬─────────────────────────────────┘
-         │  3_clinvar_annotated.csv
-  ┌──────┴─────────────────────────────────┐
-  │         Stage 2 (Optional, multi-step)  │
-  │  - stage2_eqtl_annotation: GTEx eQTL   │
-  │  - stage2_splicevardb_annotation       │
-  │  - stage2_omim_hpo_annotation          │
-  └──────┬─────────────────────────────────┘
-         │  6_omim_hpo_annotated.csv (example)
-  ┌──────┴─────────────────────────────────┐
-  │         Stage 3 (Required)               │
-  │  LLM Dynamic Scoring → Top-K Ranking   │
-  └──────┬─────────────────────────────────┘
-         │  stage3_ranked.csv
-  ┌──────┴─────────────────────────────────┐
-  │         Stage 4 (Optional)              │
-  │  Genos Model Analysis / AlphaFold3     │
-  └─────────────────────────────────────────┘
-```
-
 ---
 
 ## Table of Contents
@@ -50,24 +21,13 @@ VCF (proband ± father + mother)
 
 ```bash
 pip install seekrare
-
-# Optional: AlphaFold3 support
-pip install seekrare[alphafold]
-
-# Optional: Genos model support
-pip install seekrare[genomodel]
-
-# Development from source
-git clone https://github.com/wangz1lu/SeekRare.git
-cd SeekRare
-pip install -e .
 ```
 
 **Reference files required for Stage 1 (user-provided):**
 
 | File | Description |
 |------|-------------|
-| `ref_fasta` | Reference genome FASTA (GRCh38) |
+| `ref_fasta` | Reference genome FASTA |
 | `gtf_file` | Gene annotation GTF file |
 | `clinvar_vcf` | ClinVar VCF.gz (ClinVar 2024+) |
 | `dbsnp_vcf` | dbSNP VCF.gz (optional; used for common variant filtering) |
@@ -81,7 +41,6 @@ pip install -e .
 - **Stage 1 is required** — VCF normalization + basic annotation
 - **Stage 2 is optional** — advanced annotation on top of Stage 1 (eQTL / SpliceVARDB / OMIM-HPO)
 - **Stage 3 is required** — LLM dynamic scoring + ranking
-- **Stage 4 is optional** — Genos model / AlphaFold3 structural validation
 
 ### Mode Detection (Automatic)
 
@@ -92,75 +51,6 @@ pip install -e .
 
 ---
 
-## Stage 1 — VCF Preprocessing & Basic Annotation
-
-### Family Trio Mode Flow
-
-```
-Three VCFs → bcftools norm -m -both (split multi-allelic + left-normalize per sample)
-                 ↓
-           bcftools merge (merge trio)
-                 ↓
-           bcftools filter (QUAL>30, DP>10, GQ>20)
-                 ↓
-           bcftools norm --check-ref w (strict normalize)
-                 ↓
-           Drop any sample with missing GT
-                 ↓
-           dbSNP common filter (AF>0.01 removed) ← if dbsnp_vcf provided
-                 ↓
-           ┌──────────────────────────────────┐
-           │ de_novo:     parents 0/0, child alt │
-           │ recessive:   parents het, child hom│
-           │ xlinked:     father het, mother 0/0│
-           └──────────────────────────────────┘
-                 ↓
-           Per mode: GT CSV → GTF annotation → ClinVar annotation
-                 ↓
-           simplify_clinvar_csv (column cleanup)
-                 ↓
-           Concatenate all modes → 3_clinvar_annotated.csv
-```
-
-### Singleton Mode Flow
-
-```
-VCF → bcftools norm (left-normalize)
-       ↓
- dbSNP common filter (if dbsnp_vcf provided)
-       ↓
- VCF → GT CSV (extract GT fields per sample)
-       ↓
- GTF annotation (gene name, functional region)
-       ↓
- ClinVar annotation (pathogenicity, disease, review status)
-       ↓
- simplify_clinvar_csv (column cleanup)
-       ↓
- 3_clinvar_annotated.csv
-```
-
-### simplify_clinvar_csv — 9-Step Column Cleanup
-
-| Step | Operation | Description |
-|------|-----------|-------------|
-| 1 | Drop `ORIGIN` column | Not needed |
-| 2 | `CLNREVSTAT` → `clinvarstar` | Star rating 0–4 |
-| 3 | Drop `CLNHGVS` column | Not needed |
-| 4 | `CLNDN` → `diseasename` | Disease name |
-| 5 | `CLNSIG` → `significance` | Filters benign/likely_benign |
-| 6 | Drop `CLNVC` column | Not needed |
-| 7 | `MC`: keep right side of `\|` | e.g. `SO:0001583` |
-| 8 | `CLNDISDB` → `HPO` / `OMIM` / `Orphanet` | Split ontology tags |
-| 9 | Drop `CLNDISDB` and `CLNREVSTAT` | Already split; originals removed |
-
-### Stage 1 Output Columns
-
-```
-CPRA, CHROM, POS, REF, ALT, in_gene, gene_name, feature_type,
-inheritance_mode, clinvarstar, significance, diseasename,
-HPO, OMIM, Orphanet, MC, rank
-```
 
 ### Stage 1 Usage
 
