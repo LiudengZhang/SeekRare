@@ -28,8 +28,8 @@ pip install seekrare
 |------|-------------|
 | `ref_fasta` | Reference genome FASTA |
 | `gtf_file` | Gene annotation GTF file |
-| `clinvar_vcf` | ClinVar VCF.gz (ClinVar 2024+) |
-| `dbsnp_vcf` | dbSNP VCF.gz (optional; used for common variant filtering) |
+| `clinvar_vcf` | ClinVar VCF.gz/csv |
+| `dbsnp_vcf` | dbSNP common all chr VCF.gz (optional; used for common variant filtering) |
 
 ---
 
