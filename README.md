@@ -11,7 +11,6 @@
 - [Stage 1 — VCF Preprocessing & Basic Annotation](#stage-1--vcf-preprocessing--basic-annotation)
 - [Stage 2 — Advanced Annotation (Optional, Multi-Step)](#stage-2--advanced-annotation-optional-multi-step)
 - [Stage 3 — LLM Dynamic Scoring & Ranking](#stage-3--llm-dynamic-scoring--ranking)
-- [Stage 4 — Genos / AlphaFold3 (Optional)](#stage-4--genos--alphafold3-optional)
 - [Full Pipeline Usage](#full-pipeline-usage)
 - [Output File Reference](#output-file-reference)
 
