@@ -1,6 +1,7 @@
 # SeekRare
 
 **Rare Disease Candidate Variant Diagnosis System — Three-Stage VCF-to-Ranking**
+<img width="2332" height="1170" alt="seekrare_github" src="https://github.com/user-attachments/assets/7600bf6b-8852-4c6a-87d3-c878113133ce" />
 
 ---
 
@@ -30,6 +31,32 @@ pip install seekrare
 | `gtf_file` | Gene annotation GTF file |
 | `clinvar_vcf` | ClinVar VCF.gz/csv |
 | `dbsnp_vcf` | dbSNP common all chr VCF.gz (optional; used for common variant filtering) |
+
+```bash
+# ref_fasta
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/405/GCF_000001405.40_GRCh38.p14/GCF_000001405.40_GRCh38.p14_genomic.fna.gz
+gunzip GCF_000001405.40_GRCh38.p14_genomic.fna.gz
+mv GCF_000001405.40_GRCh38.p14_genomic.fna GRCh38.fa
+
+# gtf_file
+wget https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/405/GCF_000001405.40_GRCh38.p14/GCF_000001405.40_GRCh38.p14_genomic.gtf.gz
+gunzip GCF_000001405.40_GRCh38.p14_genomic.gtf.gz
+mv GCF_000001405.40_GRCh38.p14_genomic.gtf GRCh38.gtf
+
+# clinvar_vcf
+wget https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz
+wget https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz.tbi
+
+# dbsnp_vcf
+# GRCh37 / hg19
+wget https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh37p13/VCF/00-common_all.vcf.gz
+wget https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh37p13/VCF/00-common_all.vcf.gz.tbi
+
+# GRCh38 / hg38
+wget https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh38p7/VCF/00-common_all.vcf.gz
+wget https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh38p7/VCF/00-common_all.vcf.gz.tbi
+
+```
 
 ---
 
@@ -62,7 +89,7 @@ pipeline = SeekRarePipeline(
     vcf_proband="child.vcf.gz",
     vcf_father="father.vcf.gz",   # all three → family mode
     vcf_mother="mother.vcf.gz",
-    ref_fasta="/path/to/hg38.fa",
+    ref_fasta="/path/to/GRCh38.fa",
     gtf_file="/path/to/genomic.gtf",
     clinvar_vcf="/path/to/clinvar.vcf.gz",
     dbsnp_vcf="/path/to/dbsnp.vcf.gz",   # optional
@@ -83,9 +110,9 @@ result = run_family_preprocess(
     father_vcf="father.vcf.gz",
     mother_vcf="mother.vcf.gz",
     ref_fasta="/path/to/hg38.fa",
-    gtf_file="/path/to/genomic.gtf",
+    gtf_file="/path/to/GRCh38.gtf",
     clinvar_vcf="/path/to/clinvar.vcf.gz",
-    dbsnp_vcf="/path/to/dbsnp.vcf.gz",
+    dbsnp_vcf="/path/to/00-common_all.vcf.gz",
 )
 # result = {"modes": {...}, "combined": DataFrame, "output_csv": str}
 ```
