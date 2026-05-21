@@ -4,17 +4,20 @@ clinvar_annotation.py — ClinVar 注释
 输入:
     - 2_gtf_annotated.csv: GTF 注释后的变异列表（含 gene_name）
     - clinvar CSV: CHROM, POS, REF, ALT, CLNDISDB, CLNDN, CLNREVSTAT, CLNSIG, CLNVC, ORIGIN
+      或 clinvar VCF.gz: 自动转换为 CSV 后继续
 
 输出:
     - 第一列: CPRA = CHROM:POS:REF:ALT
-    - CHROM, POS, REF, ALT, in_gene, gene_name, feature_type, D2007018873, ...
-    - CLNDISDB, CLNDN, CLNREVSTAT, CLNSIG, CLNVC, ORIGIN（匹配不上留空）
+    - CHROM, POS, REF, ALT, in_gene, gene_name, feature_type, ...
+    - CLNDISDB, CLNDN, CLNREVSTAT, CLNSIG, CLNVC, ORIGIN, MC（匹配不上留空）
 
 匹配: CHROM + POS + REF + ALT 四键精确匹配（全字符串，无 dtype 问题）
 """
 
 from __future__ import annotations
 
+import csv
+import gzip
 from pathlib import Path
 from typing import Optional, Union
 
@@ -39,6 +42,74 @@ CLNSIG_MAP = {
     "251": "not provided",
 }
 
+INFO_FIELDS = [
+    "ALLELEID", "CLNDISDB", "CLNDN", "CLNHGVS", "CLNREVSTAT",
+    "CLNSIG", "CLNSIGSCV", "CLNVC", "CLNVCSO", "CLNVI",
+    "GENEINFO", "MC", "ORIGIN", "RS",
+]
+FIXED_COLS = ["CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER"]
+
+
+def _parse_info(info_str: str) -> dict:
+    """Parse VCF INFO field into a dict."""
+    info_dict = {}
+    if info_str == "." or not info_str:
+        return info_dict
+    for item in info_str.split(";"):
+        if "=" in item:
+            key, value = item.split("=", 1)
+            info_dict[key] = value
+        else:
+            info_dict[item] = "True"
+    return info_dict
+
+
+def clinvar_vcf_to_csv(
+    clinvar_vcf: Union[str, Path],
+    output_csv: Union[str, Path],
+) -> str:
+    """
+    将 ClinVar VCF.gz 转换为 CSV（仅提取必要 INFO 列）。
+
+    Parameters
+    ----------
+    clinvar_vcf : str   ClinVar VCF.gz 文件路径
+    output_csv : str    输出 CSV 路径
+
+    Returns
+    -------
+    str   输出 CSV 路径
+    """
+    clinvar_vcf = str(clinvar_vcf)
+    output_csv = str(output_csv)
+
+    if Path(output_csv).exists():
+        logger.info(f"[clinvar_vcf_to_csv] Skip (already exists): {output_csv}")
+        return output_csv
+
+    logger.info(f"[clinvar_vcf_to_csv] Converting: {clinvar_vcf} → {output_csv}")
+    n_lines = 0
+    with gzip.open(clinvar_vcf, "rt") as vcf_fh, \
+            open(output_csv, "w", newline="", encoding="utf-8") as csv_fh:
+        writer = csv.writer(csv_fh, delimiter=",", quoting=csv.QUOTE_MINIMAL)
+        writer.writerow(FIXED_COLS + INFO_FIELDS)
+        for line in vcf_fh:
+            if line.startswith("#"):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 8:
+                continue
+            chrom, pos, id_, ref, alt, qual, filter_, info = parts[:8]
+            info_dict = _parse_info(info)
+            row = [chrom, pos, id_, ref, alt, qual, filter_]
+            for field in INFO_FIELDS:
+                row.append(info_dict.get(field, ""))
+            writer.writerow(row)
+            n_lines += 1
+
+    logger.info(f"[clinvar_vcf_to_csv] Done: {n_lines:,} variants → {output_csv}")
+    return output_csv
+
 
 def _build_cpra(df: pd.DataFrame) -> pd.Series:
     """
@@ -58,28 +129,43 @@ def _build_cpra(df: pd.DataFrame) -> pd.Series:
 
 def stage1_merge_filter_clinvar(
     input_csv: Union[str, Path],
-    clinvar_csv: Union[str, Path],
+    clinvar_input: Union[str, Path],
     output_csv: Union[str, Path],
 ) -> pd.DataFrame:
     """
     将 ClinVar 注释合入 GTF 注释后的变异 CSV。
 
-    参数
-    ----
-    input_csv : str   2_gtf_annotated.csv 路径
-    clinvar_csv : str  ClinVar CSV 路径
-    output_csv : str   输出路径
+    Parameters
+    ----------
+    input_csv : str      2_gtf_annotated.csv 路径
+    clinvar_input : str  ClinVar 输入（VCF.gz 或 CSV 均可）
+                        .vcf.gz → 自动转换 → CSV → 继续
+                        .csv → 直接使用
+    output_csv : str      输出路径
 
-    返回
-    ----
+    Returns
+    -------
     pd.DataFrame
         第一列 CPRA，其余列按顺序:
         CHROM, POS, REF, ALT, in_gene, gene_name, feature_type, ...,
-        D2007018873, CLNDISDB, CLNDN, CLNREVSTAT, CLNSIG, CLNVC, ORIGIN
+        CLNDISDB, CLNDN, CLNREVSTAT, CLNSIG, CLNVC, ORIGIN, MC
     """
     input_csv = str(input_csv)
-    clinvar_csv = str(clinvar_csv)
+    clinvar_input = str(clinvar_input)
     output_csv = str(output_csv)
+
+    # ── 0. 自动识别格式：VCF.gz → CSV ──────────────────────────────────────
+    clinvar_csv: str
+    if clinvar_input.endswith(".vcf.gz"):
+        work_dir = Path(output_csv).parent
+        clinvar_csv = str(work_dir / "clinvar_converted.csv")
+        clinvar_vcf_to_csv(clinvar_input, clinvar_csv)
+    elif clinvar_input.endswith(".vcf"):
+        work_dir = Path(output_csv).parent
+        clinvar_csv = str(work_dir / "clinvar_converted.csv")
+        clinvar_vcf_to_csv(clinvar_input, clinvar_csv)
+    else:
+        clinvar_csv = clinvar_input
 
     # ── 1. 加载 GTF CSV ─────────────────────────────────────────────────────
     logger.info(f"Loading GTF CSV: {input_csv}")
@@ -139,14 +225,10 @@ def stage1_merge_filter_clinvar(
     logger.info(f"  Matched: {n_matched}/{n_before} variants with ClinVar records")
 
     # ── 5. 整理列顺序 ────────────────────────────────────────────────────────
-    # 优先级顺序
     first_cols = ["CPRA", "CHROM", "POS", "REF", "ALT"]
-    # 原 GTF 的核心注释列
     gtf_cols = ["in_gene", "gene_name", "feature_type"]
-    # ClinVar 列放最后
     last_cols = clinvar_cols
 
-    # 收集已有列
     ordered = []
     for c in first_cols:
         if c in df.columns:
