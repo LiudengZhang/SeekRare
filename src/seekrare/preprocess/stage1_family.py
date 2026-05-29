@@ -33,6 +33,7 @@ Usage:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -255,22 +256,52 @@ def _filter_recessive(vcf_in: str, vcf_out: str) -> str:
     return vcf_out
 
 
-def _filter_xlinked(vcf_in: str, vcf_out: str) -> str:
+def _detect_x_contig(vcf_path: str) -> Optional[str]:
     """
-    X-linked: 母亲 ref，父亲 het，子女 son alt（仅男性）
-    bcftools view -i ' ... '
+    从 VCF header 中识别 X 染色体 contig 名称。
+
+    兼容 UCSC 风格（chrX / X）与 NCBI RefSeq 风格（NC_000023.x）。
+    找不到时返回 None。
+    """
+    result = subprocess.run(
+        [_which_bcftools(), "view", "-h", vcf_path],
+        capture_output=True, text=True,
+    )
+    for cid in re.findall(r"##contig=<ID=([^,>]+)", result.stdout or ""):
+        if re.fullmatch(r"(?:chr)?X", cid) or cid.split(".")[0] == "NC_000023":
+            return cid
+    return None
+
+
+def _filter_xlinked(vcf_in: str, vcf_out: str, x_chrom: Optional[str] = None) -> str:
+    """
+    X-linked recessive: 限定在 X 染色体上，母亲为携带者 (het)，父亲半合子正常 (ref)，
+    患儿（男性）为半合子 alt（call 为 1/1）。
+    (GT[0]=father, GT[1]=mother, GT[2]=child)
+
+    儿子的 X 来自母亲、Y 来自父亲，因此致病等位基因来自携带者母亲；父亲在 X 上正常。
+    x_chrom 不指定时自动从 VCF header 识别（兼容 chrX / X / NC_000023.x）。
     """
     if _vcf_exists_notempty(vcf_out):
         return vcf_out
 
-    # father het, mother hom_ref, child alt (male)
-    # 简化条件: father het, mother ref, child alt
+    if x_chrom is None:
+        x_chrom = _detect_x_contig(vcf_in)
+    if x_chrom is None:
+        logger.warning(
+            "[xlinked] 未能从 VCF header 识别 X 染色体 contig，回退到 'chrX'。"
+            "若参考基因组使用其他命名，请显式传入 x_chrom。"
+        )
+        x_chrom = "chrX"
+
+    # 限定 X 染色体；mother het (carrier), father hom_ref, affected son hom/hemizygous alt
     _run([
         _which_bcftools(), "view",
+        "-t", x_chrom,
         "-i",
-        '(GT[0]="0/1" || GT[0]="0|1" || GT[0]="1/0" || GT[0]="1|0") && '
-        '(GT[1]="0/0" || GT[1]="0|0") && '
-        '(GT[2]="1/1" || GT[2]="1|1" || GT[2]="1/0" || GT[2]="1|0" || GT[2]="0/1" || GT[2]="0|1")',
+        '(GT[0]="0/0" || GT[0]="0|0") && '
+        '(GT[1]="0/1" || GT[1]="0|1" || GT[1]="1/0" || GT[1]="1|0") && '
+        '(GT[2]="1/1" || GT[2]="1|1")',
         vcf_in, "-Oz", "-o", vcf_out,
     ])
     _index_vcf(vcf_out)
